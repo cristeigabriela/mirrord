@@ -1,0 +1,133 @@
+name: COR-2285 PR cache sim
+
+# Temporary, fork only. Simulates a pull request that keeps getting updated, to compare the
+# Windows Rust cache with and without `save-if`:
+# - `ci-profile/cor-2285-sim-base` stands in for `main`. Its push runs save the base caches.
+# - Each pull request against it runs both arms side by side:
+#   - `today`: saves from every ref, as `test-windows.yaml` does on `main` now.
+#   - `saveif`: saves from the base branch only, as the `save-if` change does.
+# The arms use their own `shared-key`, so neither reads the other's cache.
+#
+# Otherwise a copy of `windows-tests` in `test-windows.yaml` (origin/main 1c5540f1), with:
+# - no Go, Node or Python setup or apps: they don't touch the Rust cache
+# - each `cargo nextest run` split into a `--no-run` step (the compile, timed alone) and the run
+# - the layer integration tests compiled but not run: their Go, Node and Python apps are gone
+# - `continue-on-error` on the stack check and the test runs, so a test failure can't skip the
+#   cache save at the end
+
+on:
+  push:
+    branches: [ci-profile/cor-2285-sim-base]
+  pull_request:
+    branches: [ci-profile/cor-2285-sim-base]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  NEXTEST_NO_TESTS: warn
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  MIRRORD_TELEMETRY: false
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  sim:
+    name: ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [today, saveif]
+    runs-on: windows-latest
+    env:
+      MIRRORD_TESTS_USE_BINARY: ${{ github.workspace }}/target/debug/mirrord.exe
+      MIRRORD_LAYER_FILE: ${{ github.workspace }}/target/debug/mirrord_layer_win.dll
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: metalbear-co/setup-rust-toolchain@a8d42d5aa259519dac1faeee20e37c1fb43453a3
+        with:
+          cache: false
+          components: rustfmt, clippy
+          target: x86_64-pc-windows-msvc
+          rustflags: ""
+      # rust-cache hashes every installed rustc. windows-latest is mid-rollout between two images
+      # with different stable versions, so removing stable keeps the key on the pinned 1.99.1 only.
+      - name: Remove the image's Rust toolchain
+        run: if (rustup toolchain list | Select-String '^stable') { rustup toolchain uninstall stable }
+      - name: show the arm
+        run: |
+          echo "arm = ${{ matrix.arm }}"
+          echo "ref = ${{ github.ref }}"
+          echo "save-if = ${{ matrix.arm == 'today' || github.ref == 'refs/heads/ci-profile/cor-2285-sim-base' }}"
+      - name: Rust cache
+        uses: metalbear-co/rust-cache@d49d62d59c5755dd81754c833186b84a82f895fe # v2.9.1+1
+        with:
+          shared-key: sim-${{ matrix.arm }}
+          save-if: ${{ matrix.arm == 'today' || github.ref == 'refs/heads/ci-profile/cor-2285-sim-base' }}
+      - run: |
+          cd mirrord/layer-tests/tests/apps/issue1123
+          rustc issue1123.rs --out-dir target
+      - run: |
+          cd mirrord/layer-tests/tests/apps/outgoing
+          cargo build
+      - run: |
+          cd mirrord/layer-tests/tests/apps/dns_resolve
+          cargo build
+      - run: |
+          cd mirrord/layer-tests/tests/apps/rebind0
+          cargo build
+      - run: |
+          cd mirrord/layer-tests/tests/apps/issue2058
+          rustc issue2058.rs --out-dir target
+      - name: build layer
+        run: cargo build -p mirrord-layer-win
+      - name: build mirrord
+        run: cargo build -p mirrord
+      - name: mirrord stack check
+        continue-on-error: true
+        run: ./scripts/win_stack_check.ps1 -Exe target/debug/mirrord.exe
+      - uses: metalbear-co/install-action@c127aaa0fa8c555cbfb72bfa29b29a692d25d267 # v2.75.16
+        with:
+          tool: cargo-nextest
+      - name: nextest compile layer integration tests
+        continue-on-error: true
+        run: |
+          # nextest compile layer integration tests
+          $ErrorActionPreference = "Stop"
+          cargo nextest run --no-run -p mirrord-layer-tests --no-default-features
+      - name: nextest compile UT
+        continue-on-error: true
+        run: |
+          # nextest compile UT
+          $ErrorActionPreference = "Stop"
+          cargo nextest run --no-run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp
+      - name: run UT
+        continue-on-error: true
+        run: |
+          # run UT
+          $ErrorActionPreference = "Stop"
+          cargo nextest run -p mirrord -p mirrord-layer-win -p mirrord-layer-lib -p mirrord-command -p mirrord-up -p mirrord-mcp
+      - name: nextest compile intproxy UT
+        continue-on-error: true
+        run: |
+          # nextest compile intproxy UT
+          $ErrorActionPreference = "Stop"
+          cargo nextest run --no-run -p mirrord-intproxy
+      - name: mirrord intproxy UT
+        continue-on-error: true
+        run: |
+          # mirrord intproxy UT
+          $ErrorActionPreference = "Stop"
+          cargo nextest run -p mirrord-intproxy
+      - name: nextest compile sessions-manager client UT
+        continue-on-error: true
+        run: |
+          # nextest compile sessions-manager client UT
+          $ErrorActionPreference = "Stop"
+          cargo nextest run --no-run -p mirrord-sessions-manager-client
+      - name: mirrord sessions-manager client UT
+        continue-on-error: true
+        run: |
+          # mirrord sessions-manager client UT
+          $ErrorActionPreference = "Stop"
+          cargo nextest run -p mirrord-sessions-manager-client
