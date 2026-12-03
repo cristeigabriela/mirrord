@@ -1,6 +1,7 @@
 //! # mirrord-cli
 //!
 //! CLI tool for everything mirrord!
+// COR-2285 sim, case A push 3.
 //!
 //! Most of the users interact with it through the mirrord IDE plugins (which mostly just runs
 //! `mirrord` commands behind the scenes).
