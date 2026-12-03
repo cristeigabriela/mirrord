@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod tests;
+// COR-2285 sim, case A push 1.
 
 mod diagnostics;
 mod hooks;
