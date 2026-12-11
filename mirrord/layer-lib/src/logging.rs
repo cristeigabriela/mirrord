@@ -61,6 +61,7 @@ use {
     mirrord_utils_win::{
         internal_thread::InternalGuard,
         layer_log::{self, LaunchIdentity, LogName, Relay},
+        process,
     },
     std::{
         any::TypeId,
@@ -842,10 +843,15 @@ fn open_layer_log() {
     let configured = std::env::var_os(MIRRORD_LAYER_LOG_PATH)
         .filter(|directory| !directory.is_empty())
         .map(PathBuf::from);
-    let unsessioned = layer_log::unsessioned_directory();
+    // Asked for only once the configured folder has failed, and never where asking Windows for
+    // the temp folder doesn't return: there the lines stay in memory, with the notice below.
+    let unsessioned = std::iter::once_with(|| {
+        (!process::temp_path_query_spins()).then(layer_log::unsessioned_directory)
+    })
+    .flatten();
 
     let mut failures = Vec::new();
-    for directory in configured.into_iter().chain([unsessioned]) {
+    for directory in configured.into_iter().chain(unsessioned) {
         match layer_log::create(&directory, &name) {
             Ok((file, path)) => {
                 layer_log::install(file);
